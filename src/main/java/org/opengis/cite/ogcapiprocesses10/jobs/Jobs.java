@@ -1604,24 +1604,47 @@ public class Jobs extends CommonFixture {
 
 	private void validateResponse(HttpResponse httpResponse, OperationValidator validator, ValidationData<Void> data)
 			throws IOException {
+		Header responseContentType = httpResponse.getFirstHeader(CONTENT_TYPE);
+		String responseContentTypeValue = responseContentType.getValue();
+		boolean isSyncExecuteResult = validator.getOperation().getOperationId().equals(OPERATION_ID_EXECUTE)
+				&& httpResponse.getStatusLine().getStatusCode() == 200;
+		if (isSyncExecuteResult && !isJsonMediaType(responseContentTypeValue)) {
+			// The result of a synchronous execution may be a raw value of any media
+			// type (e.g. text/plain for a single string output, see
+			// /req/core/job-creation-sync-raw-value-one), so it cannot be parsed as
+			// JSON nor validated against a JSON schema.
+			this.rspEntity = parseRawResponse(httpResponse);
+			return;
+		}
 		JsonNode responseNode = parseResponse(httpResponse);
 		Body body = Body.from(responseNode);
 		// https://github.com/opengeospatial/ets-ogcapi-processes10/issues/14
 		// Treat Content-Type application/problem+json as application/json for now
-		Header responseContentType = httpResponse.getFirstHeader(CONTENT_TYPE);
-		String responseContentTypeValue = responseContentType.getValue();
 		if (responseContentTypeValue.equals("application/problem+json")) {
 			responseContentTypeValue = "application/json";
 		}
-		if (validator.getOperation().getOperationId().equals("execute")
-				&& httpResponse.getStatusLine().getStatusCode() == 200) {
+		if (isSyncExecuteResult) {
 			responseContentTypeValue = "/*";
 		}
 		Response response = new DefaultResponse.Builder(httpResponse.getStatusLine().getStatusCode()).body(body)
 			.header(CONTENT_TYPE, responseContentTypeValue)
 			.build();
 		validator.validateResponse(response, data);
+		// https://github.com/opengeospatial/ets-ogcapi-processes10/issues/54
+		// The oneOf in the schema of the synchronous execute response is ambiguous,
+		// so every JSON document matches more than one of its subschemas.
+		if (isSyncExecuteResult && checkForIssue54(data)) {
+			return;
+		}
 		Assert.assertTrue(data.isValid(), printResults(data.results()));
+	}
+
+	private static boolean isJsonMediaType(String mediaType) {
+		if (mediaType == null) {
+			return false;
+		}
+		String type = mediaType.split(";", 2)[0].trim().toLowerCase();
+		return type.equals("application/json") || type.endsWith("+json");
 	}
 
 	private JsonNode parseResponse(HttpResponse httpResponse) throws IOException {
